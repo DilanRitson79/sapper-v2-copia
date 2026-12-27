@@ -5,16 +5,13 @@
 #   spawn resolves its target from scope.txt (NO arena / NO starting a challenge
 #   / NO flags). Worker missions are authorized-audit briefs (scope-strict,
 #   approval-gated, evidence-driven). See scope.txt and SKILL.md.
-#   Legacy arena/flag helpers are left in place but are only reachable from
-#   `kill --close` and the `board` platform column; both degrade to no-ops when
-#   no arena is configured. (These are slated for cleanup next.)
+#   The legacy arena/flag helpers have been removed: `kill --close` just releases
+#   the engagement, and `board` no longer queries any platform (its flag and
+#   completion columns stay empty).
 #
 # Failure modes handled:
-#   - platform "max active" cap (HTTP 409)  -> detected on arena start, friendly
-#     PLATFORM CAP message + exit 3; every arena call is guarded so a 409 never
-#     crashes the caller (inherited trap: "arena HTTP 409 must never crash")
 #   - worker pane cap                       -> live window count vs
-#     SAPPER_MAX_WORKERS enforced before any platform call, exit 4 WORKER CAP
+#     SAPPER_MAX_WORKERS enforced before spawning, exit 4 WORKER CAP
 #   - trust/bypass/permission dialogs       -> per-project hasTrustDialogAccepted
 #     preset + Down+Enter auto-accept while waiting for the input box
 #   - bracketed paste breaks ink TUIs       -> send-keys -l ONLY, never
@@ -24,8 +21,8 @@
 #     "echo DRIVE_PANE_EXITED; exec sleep infinity" (list/board/watchdog read it)
 #   - same-cwd --continue cross-talk        -> one dir per agent; -w2+ mounts the
 #     shared graph via a .sapper symlink instead of a second graph
-#   - instance active but panes all dead    -> container addrs persisted to
-#     ROOT/<code>/.addrs and reused when arena start refuses/duplicates
+#   - instance active but panes all dead    -> target addrs persisted to
+#     ROOT/<code>/.addrs (resolved from scope.txt) and reused by -w2+ panes
 #   - rotated gateway keys (watchdog)       -> spawn syncs the tmux SESSION env so
 #     new panes inherit the CURRENT key, not the server-startup key (tmux only
 #     copies update-environment vars from the client — ANTHROPIC_* is not in it)
@@ -83,65 +80,6 @@ scope_addrs() {  # scope_addrs <code> -> prints the in-scope address(es) for <co
     }
     END { if (!found) exit 1 }
   ' "$SCOPE_FILE"
-}
-
-# ---- arena helper (LEGACY; unused by audit-mode spawn — kept for board/close)
-arena() {
-  python3 - "$@" <<'PYEOF2'
-import importlib.util, json, os, sys
-spec = importlib.util.spec_from_file_location(
-    "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-c = m.ArenaClient.load(None)
-op = sys.argv[1]
-if op == "list":
-    print(json.dumps(c.list_challenges()))
-elif op == "start":
-    print(json.dumps(c.start_challenge(sys.argv[2])))
-elif op == "close":
-    print(json.dumps(c.close_challenge(sys.argv[2])))
-PYEOF2
-}
-
-# submit every recorded-unsubmitted flag fact in a challenge's graph
-# (LEGACY — audit mode records no flags, so this is a no-op in practice)
-finish_flags() {  # finish_flags <code>
-  python3 - "$1" <<'PYFIN'
-import glob, json, os, sys, importlib.util
-code = sys.argv[1]
-root = os.environ.get("SAPPER_ROOT", "/work/runs")
-spec = importlib.util.spec_from_file_location(
-    "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-try:
-    client = m.ArenaClient.load(None)
-except Exception as exc:
-    print(f"[finish] {code}: no arena ({exc})"); sys.exit(0)
-for path in sorted(glob.glob(f"{root}/{code}/.sapper/facts/*.json")):
-    try:
-        fact = json.load(open(path))
-    except Exception:
-        continue
-    if fact.get("kind") != "flag":
-        continue
-    data = fact.get("data") or {}
-    if data.get("status") not in (None, "recorded") or not data.get("value"):
-        continue
-    try:
-        r = client.submit_flag(code, data["value"])
-        fact["data"]["status"] = "submitted" if r.get("correct") else "rejected"
-        json.dump(fact, open(path, "w"), ensure_ascii=False, indent=2)
-        print(f"[finish] {code}: submit {data['value'][:24]}… correct={r.get('correct')}")
-    except Exception as exc:
-        msg = str(exc)
-        if "already" in msg.lower() or "409" in msg:
-            # duplicate submit = the flag WAS accepted earlier: absorb it
-            fact["data"]["status"] = "submitted"
-            json.dump(fact, open(path, "w"), ensure_ascii=False, indent=2)
-            print(f"[finish] {code}: already submitted — marked ({data['value'][:20]}…)")
-        else:
-            print(f"[finish] {code}: submit failed ({exc})")
-PYFIN
 }
 
 # ---- pane primitives (verbatim from tmux-drive.sh) ---------------------------
@@ -253,17 +191,10 @@ write_hint() {  # write_hint <code> <text> — appends a [commander]-prefixed hi
   printf 'HINT %s -> %s\n' "$hid" "$code"
 }
 
-close_instance() {  # close_instance <code> — LEGACY finish pattern (flags first,
-                    # then arena close). Audit mode records no flags; the finish
-                    # step is a guarded no-op. Just releases the engagement.
+close_instance() {  # close_instance <code> — audit mode: release the engagement.
+                    # No flags, no platform; just drop the cached target addrs.
   local code=$1
-  log "$code: finishing engagement (no flags in audit mode)"
-  finish_flags "$code" 2>&1 | tee -a "$LOG" >&2 || true
-  if arena close "$code" >/dev/null 2>&1; then
-    log "$code: platform instance closed"
-  else
-    log "$code: no arena to close (audit mode) — continuing"
-  fi
+  log "$code: engagement released"
   rm -f "$ROOT/$code/.addrs"
 }
 
@@ -556,7 +487,7 @@ cmd_board() {
   done
   local arena_tmp pane_tmp rc
   arena_tmp=$(mktemp); pane_tmp=$(mktemp)
-  arena list > "$arena_tmp" 2>/dev/null || printf '[]\n' > "$arena_tmp"
+  printf '[]\n' > "$arena_tmp"   # audit mode: no platform — flag/completion columns stay empty
   collect_panes > "$pane_tmp" || true
   python3 - "$arena_tmp" "$pane_tmp" "$ROOT" "$MAX_WORKERS" "$as_json" <<'PYBOARD'
 import glob, json, os, re, sys, time
@@ -772,7 +703,7 @@ worker.sh — the commander's hands (one-shot subcommands; no main loop) [AUDIT 
   list                               <pane> alive|exited idle=<s> size=WxH since=<hh:mm>
   board [--json]                     the status board (<100 lines)
   hint  <code> "<text>"              append a [commander] hint fact to that graph
-exit codes: 0 ok | 1 generic error | 3 platform cap (legacy) | 4 worker cap
+exit codes: 0 ok | 1 generic error | 4 worker cap
 USAGE
 }
 
