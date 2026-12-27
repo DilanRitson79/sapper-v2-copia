@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # worker.sh v1 — the commander's hands: one-shot subcommands, no main loop.
 #
+# ***** AUDIT-MODE BUILD *****
+#   spawn resolves its target from scope.txt (NO arena / NO starting a challenge
+#   / NO flags). Worker missions are authorized-audit briefs (scope-strict,
+#   approval-gated, evidence-driven). See scope.txt and SKILL.md.
+#   Legacy arena/flag helpers are left in place but are only reachable from
+#   `kill --close` and the `board` platform column; both degrade to no-ops when
+#   no arena is configured. (These are slated for cleanup next.)
+#
 # Failure modes handled:
 #   - platform "max active" cap (HTTP 409)  -> detected on arena start, friendly
 #     PLATFORM CAP message + exit 3; every arena call is guarded so a 409 never
@@ -56,6 +64,9 @@ die() { local rc=$1; shift; printf '[worker] ERROR: %s\n' "$*" >&2; exit "$rc"; 
 
 is_code() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]*$ ]]; }
 window_exists() { tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx -- "$1"; }
+
+# AUDIT MODE: the scope file is the SINGLE SOURCE OF TRUTH for targets.
+# Default path is $SAPPER_ROOT/scope.txt; override with SAPPER_SCOPE.
 SCOPE_FILE="${SAPPER_SCOPE:-$ROOT/scope.txt}"
 
 scope_addrs() {  # scope_addrs <code> -> prints the in-scope address(es) for <code>
@@ -73,8 +84,8 @@ scope_addrs() {  # scope_addrs <code> -> prints the in-scope address(es) for <co
     END { if (!found) exit 1 }
   ' "$SCOPE_FILE"
 }
-# ---- arena helper (verbatim from tmux-drive.sh; module path env-overridable
-#      for host-side testing — in-image default is identical) ------------------
+
+# ---- arena helper (LEGACY; unused by audit-mode spawn — kept for board/close)
 arena() {
   python3 - "$@" <<'PYEOF2'
 import importlib.util, json, os, sys
@@ -93,7 +104,7 @@ PYEOF2
 }
 
 # submit every recorded-unsubmitted flag fact in a challenge's graph
-# (verbatim from tmux-drive.sh; module path env-overridable as above)
+# (LEGACY — audit mode records no flags, so this is a no-op in practice)
 finish_flags() {  # finish_flags <code>
   python3 - "$1" <<'PYFIN'
 import glob, json, os, sys, importlib.util
@@ -230,7 +241,7 @@ ensure_graph() {  # ensure_graph <code> — guarded sapper init in the primary d
   [[ -f "$ROOT/$code/.sapper/project.json" ]] && return 0
   mkdir -p "$ROOT/$code"
   # $SAPPER is intentionally unquoted: SAPPER_BIN may carry its own args
-  (cd "$ROOT/$code" && $SAPPER init --goal "solve $code, capture all flags" >/dev/null 2>&1 || true)
+  (cd "$ROOT/$code" && $SAPPER init --goal "audit $code within authorized scope" >/dev/null 2>&1 || true)
 }
 
 write_hint() {  # write_hint <code> <text> — appends a [commander]-prefixed hint fact
@@ -242,15 +253,16 @@ write_hint() {  # write_hint <code> <text> — appends a [commander]-prefixed hi
   printf 'HINT %s -> %s\n' "$hid" "$code"
 }
 
-close_instance() {  # close_instance <code> — finish_challenge pattern: flags first,
-                    # then arena close (guarded: a 409/HTTP error never crashes)
+close_instance() {  # close_instance <code> — LEGACY finish pattern (flags first,
+                    # then arena close). Audit mode records no flags; the finish
+                    # step is a guarded no-op. Just releases the engagement.
   local code=$1
-  log "$code: submitting recorded flags before close"
+  log "$code: finishing engagement (no flags in audit mode)"
   finish_flags "$code" 2>&1 | tee -a "$LOG" >&2 || true
   if arena close "$code" >/dev/null 2>&1; then
     log "$code: platform instance closed"
   else
-    log "$code: arena close failed (instance may already be closed) — continuing"
+    log "$code: no arena to close (audit mode) — continuing"
   fi
   rm -f "$ROOT/$code/.addrs"
 }
@@ -347,33 +359,16 @@ cmd_spawn() {
   (( max == 0 )) && primary=1
   (( primary )) || dir="$ROOT/${code}-w${ordinal}"
 
-  # 1) platform instance — only when this code has no live pane and no known addrs
-  local addrs="" started="" got="" err
-  [[ -f "$ROOT/$code/.addrs" ]] && addrs=$(cat "$ROOT/$code/.addrs" 2>/dev/null)
-  if (( ! primary )) && [[ -n "$addrs" ]]; then
-    :  # instance already up (shared with w1) — do not re-start, just reuse addrs
-  else
-    err=$(mktemp)
-    started=$(arena start "$code" 2>"$err" || true)
-    got=$(printf '%s' "$started" | python3 -c '
-import json,sys
-try: print(" ".join(json.load(sys.stdin).get("container_addr") or []))
-except Exception: pass' 2>/dev/null)
-    if [[ -n "$got" ]]; then
-      addrs=$got
-      printf '%s\n' "$addrs" > "$ROOT/$code/.addrs"
-    elif grep -qi "max active" "$err" 2>/dev/null; then
-      rm -f "$err"
-      die 3 "PLATFORM CAP: close a challenge first (worker.sh kill <code> --close) — cannot start $code"
-    elif [[ -z "$addrs" ]]; then
-      local e; e=$(tail -n 3 "$err" 2>/dev/null | tr '\n' ' ')
-      rm -f "$err"
-      die 1 "spawn: arena start failed for $code: ${e:-no container_addr returned}"
-    else
-      log "$code: arena start refused but persisted addrs look valid — reusing instance"
-    fi
-    rm -f "$err"
-  fi
+  # 1) AUDIT MODE: resolve the target from scope.txt. NO arena, NO starting a
+  #    challenge. A code not listed in scope is refused — touching an unlisted
+  #    target is impossible by construction.
+  mkdir -p "$ROOT/$code"
+  local addrs=""
+  addrs=$(scope_addrs "$code") \
+    || die 1 "spawn: '$code' is NOT in scope ($SCOPE_FILE). Add it there first; refusing to touch an unlisted target."
+  [[ -n "$addrs" ]] || die 1 "spawn: '$code' has no address listed in $SCOPE_FILE"
+  printf '%s\n' "$addrs" > "$ROOT/$code/.addrs"
+  log "$code: in-scope target(s) = $addrs"
 
   # 2) dirs + shared graph
   if (( primary )); then
@@ -511,7 +506,7 @@ cmd_kill() {
   if (( close )); then
     local left; left=$(panes_for_code "$code")
     if [[ -n "$left" ]]; then
-      log "$code: sibling panes still alive ($left) — instance kept open, flags not touched"
+      log "$code: sibling panes still alive ($left) — engagement kept open"
       return 0
     fi
     close_instance "$code"
@@ -761,21 +756,23 @@ cmd_hint() {
 
 usage() {
   cat >&2 <<'USAGE'
-worker.sh — the commander's hands (one-shot subcommands; no main loop)
+worker.sh — the commander's hands (one-shot subcommands; no main loop) [AUDIT MODE]
   spawn <code> [--tui|--p] [--mission "..."] [--minutes N] [--name NAME] [--model <id>]
                                      [--gw glm|ds] [--engine claude|codex] [--general]
+                                     <code> must be listed in scope.txt (its address
+                                     is read from there; unlisted codes are refused)
                                      --model: worker brain (default flash tier; smart =
                                      'glm-5.3[1m]' — SKILL 4.9 tiering rules)
                                      --general: smart-tier GENERAL that may hire its own
-                                     -p squads on the same challenge (SKILL 4.10)
-  kill  <pane>|<code> [--close]      --close submits flags + closes the instance
-                                     only when no sibling pane of that code lives
+                                     -p squads on the same engagement (SKILL 4.10)
+  kill  <pane>|<code> [--close]      --close releases the engagement when no sibling
+                                     pane of that code lives (no flags in audit mode)
   msg   <pane> "<text>"              send-keys -l + Enter (never bracketed paste)
   peek  <pane> [lines=40]
   list                               <pane> alive|exited idle=<s> size=WxH since=<hh:mm>
-  board [--json]                     the war board (<100 lines)
+  board [--json]                     the status board (<100 lines)
   hint  <code> "<text>"              append a [commander] hint fact to that graph
-exit codes: 0 ok | 1 generic error | 3 platform cap (max active) | 4 worker cap
+exit codes: 0 ok | 1 generic error | 3 platform cap (legacy) | 4 worker cap
 USAGE
 }
 
