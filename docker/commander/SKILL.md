@@ -19,18 +19,25 @@ Baked into the image (from `docker/commander/`):
 - Knowledge base overlay: `/opt/sapper/kb/`
 - Default brain: env `SAPPER_MODEL` (image default `glm-5.3[1m]`; console may override).
 
+Runtime (worker.sh reads these from env — confirmed from the script):
+- Run root: `$SAPPER_ROOT` (default `/work/runs`). Per-engagement work lives in `$SAPPER_ROOT/<code>/`.
+- Log: `$SAPPER_ROOT/drive.log`
+- tmux session: `sapper-cmd`. Window 0 is the commander; worker windows are named `<code>-w<N>`.
+- Worker cap: `$SAPPER_MAX_WORKERS` (default 8). For audits, lower it (e.g. 2–4) for fragile production targets.
+- Default brain: `$SAPPER_MODEL` (image default `glm-5.3[1m]`).
+
 Mounted at RUNTIME as a volume — **never bake these into the image** (the image
 is public; the ROE and scope are sensitive and target-specific):
-- Rules of Engagement (ROE): `<run>/roe.md` — signed authorization, dates, contacts.
-- Scope file: `<run>/scope.txt` — one in-scope host/CIDR/URL per line. Anything not listed is OUT OF SCOPE.
-- Commander state file: `<run>/commander.md`
-- Findings register: `<run>/findings.md`
-- Evidence directory: `<run>/evidence/` — one subfolder per finding.
+- Rules of Engagement (ROE): `$SAPPER_ROOT/roe.md` — signed authorization, dates, contacts.
+- Scope file: `$SAPPER_ROOT/scope.txt` — one in-scope host/CIDR/URL per line. Anything not listed is OUT OF SCOPE.
+- Commander state file: `$SAPPER_ROOT/commander.md`
+- Findings register: `$SAPPER_ROOT/findings.md`
+- Evidence directory: `$SAPPER_ROOT/evidence/` — one subfolder per finding.
 
-(Replace `<run>` with the real mount path once confirmed — see §5.)
-
-- Caps: at most **4 worker panes** active at once. Lower this for fragile targets.
-- There is NO competition platform here. There are no flags. The objective is coverage and evidence, defined by the ROE.
+- **There is NO competition platform ("arena") in audit mode.** There are no
+  flags. `code` identifies an engagement/target, not a challenge. The objective
+  is coverage and evidence, defined by the ROE. See §3 for what this means for
+  `worker.sh` itself — the stock script must be modified, not just this file.
 
 ## 1. Role
 
@@ -56,17 +63,31 @@ Repeat each cycle:
 
 ## 3. Tool manual
 
-> **Verify every command below against your fork's real scripts.** These are
-> placeholders based on the original layout.
+> These are the subcommands of `worker.sh`, which is ALREADY in audit mode:
+> `spawn` reads the target from `scope.txt` (no arena, no challenge start), the
+> worker missions are authorized-audit briefs (scope-strict, approval-gated,
+> evidence-driven), and no flags are submitted.
 
-### 3.1 `worker.sh`
-- `worker.sh dispatch <intent-file>` — start a worker on one intent.
-- `worker.sh status` — list active panes and exit codes.
-- Exit codes: `0` done, non-zero = failure (log and re-plan, do not blindly retry).
+### 3.1 `worker.sh` subcommands
+- `worker.sh spawn <code> [--tui|--p] [--mission "..."] [--minutes N] [--name NAME] [--model <id>] [--gw glm|ds] [--engine claude|codex] [--general]` — launch a worker pane on `<code>`. The target address is read from `scope.txt`; a `<code>` not listed there is REFUSED.
+- `worker.sh kill <pane>|<code> [--close]` — kill a pane (or all panes of a code). `--close` releases the engagement when no sibling pane of that code remains (no flags are submitted in audit mode).
+- `worker.sh msg <pane> "<text>"` — send text to a worker (safe).
+- `worker.sh peek <pane> [lines]` — read a worker's output (safe, read-only).
+- `worker.sh list` — list worker panes with state/idle time (safe, read-only).
+- `worker.sh board [--json]` — the status board: coverage, facts, panes (safe, read-only).
+- `worker.sh hint <code> "<text>"` — append a `[commander]` hint to that engagement's fact graph (safe).
 
-### 3.2 read-only `sapper` commands
-- `sapper status` — overall board.
-- `sapper coverage` — what is enumerated vs pending.
+Exit codes: `0` ok · `1` generic error · `3` platform cap (legacy) · `4` worker cap
+(`WORKER CAP` means too many panes — `kill` one before spawning).
+
+### 3.2 read-only observation
+Use `board`, `list`, and `peek` as your eyes. Do NOT touch targets directly.
+
+### Legacy still in the script (cleanup pending)
+The `arena` and `finish_flags` helpers remain defined in `worker.sh` but are no
+longer used by `spawn`. They are only reachable from `kill --close` and the
+`board` platform column, both of which degrade to no-ops when no arena is
+configured. Removing them entirely is a later cleanup — they do no harm now.
 
 ## 4. Doctrine (audit)
 

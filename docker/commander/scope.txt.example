@@ -1,0 +1,22 @@
+# ============================================================================
+# scope.txt — AUTHORIZED TARGETS ONLY
+#
+# Format, one engagement per line:   <code>   <address>[,<address>...]
+#   - <code>    : a label you choose for the target (no spaces). You pass it to
+#                 worker.sh spawn <code>.
+#   - <address> : host:port, IP, or URL. Several allowed, separated by commas
+#                 or spaces.
+#
+# Rules:
+#   - Lines starting with # are ignored. Blank lines are ignored.
+#   - ANYTHING NOT LISTED HERE IS OUT OF SCOPE. spawn refuses unlisted codes.
+#   - Only put targets you have WRITTEN authorization to test (your ROE).
+#
+# The examples below are local lab targets (your own machine). Replace them.
+# ============================================================================
+
+lab-dvwa     127.0.0.1:8080
+lab-juice    127.0.0.1:3000
+
+# Example of a multi-host engagement (commented out — uncomment and edit):
+# acme-web   10.10.10.5, 10.10.10.6
