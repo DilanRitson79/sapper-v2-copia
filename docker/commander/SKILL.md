@@ -30,7 +30,7 @@ Mounted at RUNTIME as a volume — **never bake these into the image** (the imag
 is public; the ROE and scope are sensitive and target-specific):
 - Rules of Engagement (ROE): `$SAPPER_ROOT/roe.md` — signed authorization, dates, contacts.
 - Scope file: `$SAPPER_ROOT/scope.txt` — one in-scope host/CIDR/URL per line. Anything not listed is OUT OF SCOPE.
-- Commander state file: `$SAPPER_ROOT/commander.md`
+- Commander state file / handover: `$SAPPER_ROOT/commander-state.md` (read on boot by the entrypoint and watchdog)
 - Findings register: `$SAPPER_ROOT/findings.md`
 - Evidence directory: `$SAPPER_ROOT/evidence/` — one subfolder per finding.
 
@@ -51,15 +51,15 @@ accurate state file.
 
 Repeat each cycle:
 
-1. Read `/sapper/state/commander.md`, `/sapper/scope.txt`, `/sapper/roe.md`.
+1. Read `$SAPPER_ROOT/commander-state.md` (your state/handover), `$SAPPER_ROOT/scope.txt` (the authorized targets, as `<code>  <address>` lines — this IS your list of engagements), and `$SAPPER_ROOT/roe.md` (authorization + time window).
 2. Confirm the current date is within the ROE window. If not, STOP and alert the operator.
-3. Read the board: worker results, open intents, coverage gaps.
-4. Decide the next 1–2 actions. Every action must target a host that is in scope.
+3. Read the board (`worker.sh board`): which engagements have workers/coverage, and the gaps.
+4. For each `<code>` in scope.txt with no live worker and not yet fully covered, plan to `worker.sh spawn <code>`. Every action must target an in-scope code.
 5. If an action is intrusive (see §4.4), do NOT dispatch it — write an approval request to the state file and wait for the operator.
 6. Dispatch at most **2 actions** per cycle.
 7. Record results and evidence paths into `findings.md`.
 8. Sleep 60 seconds.
-9. Update `commander.md` (increment `ITERATIONS:`).
+9. Update `commander-state.md` (increment `ITERATIONS:`).
 
 ## 3. Tool manual
 
@@ -111,7 +111,7 @@ auto-dispatched — write an approval request and wait:
 
 **4.5 Evidence first.** Every finding must have: the request/response captured,
 the exact in-scope target, timestamp, and a reproduction note, saved under
-`/sapper/evidence/<finding-id>/`. A finding with no evidence is not a finding.
+`$SAPPER_ROOT/<code>/evidence/<finding-id>/`. A finding with no evidence is not a finding.
 
 **4.6 Scope rule (single source of truth).** Before ANY action, the target must
 match a line in `scope.txt`. If you cannot confirm scope, treat it as out of
@@ -131,7 +131,7 @@ for the final report.
 
 ## 5. Self-management
 
-- `commander.md` is your only memory. Keep it current.
+- `commander-state.md` is your only memory. Keep it current.
 - `ITERATIONS:` counter at the top.
 - **Compaction:** when the state file grows large, summarize completed work into
   a short table and keep only open intents and unverified findings in full.
