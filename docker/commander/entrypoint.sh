@@ -29,14 +29,16 @@ SESSION=sapper-cmd
 CMD_HOME="$ROOT/commander-home"
 WATCHDOG=/opt/sapper/docker/commander/watchdog.sh
 
-# ---- 1. required env (platform + model gateway) ----------------------------
-[[ -n "${BENCHMARK_BASE_URL:-}" ]] || die "BENCHMARK_BASE_URL is not set"
-[[ -n "${BENCHMARK_TOKEN:-}" ]] || die "BENCHMARK_TOKEN is not set"
+# ---- 1. required env + scope (AUDIT MODE: no competition platform) ----------
+SCOPE_FILE="${SAPPER_SCOPE:-$ROOT/scope.txt}"
 : "${ANTHROPIC_BASE_URL:?set ANTHROPIC_BASE_URL}"
 : "${ANTHROPIC_AUTH_TOKEN:?set ANTHROPIC_AUTH_TOKEN}"
 export ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 \
        DISABLE_ERROR_REPORTING=1 DISABLE_AUTOUPDATER=1 IS_SANDBOX=1
+# the scope file is the authorization boundary — refuse to start without targets
+[[ -f "$SCOPE_FILE" ]] || die "scope file not found: $SCOPE_FILE (mount it; one 'code  address' line per authorized target)"
+grep -qvE '^[[:space:]]*(#|$)' "$SCOPE_FILE" || die "scope file $SCOPE_FILE lists no targets"
 
 # ---- 2. model CLI state ----------------------------------------------------
 mkdir -p "$HOME/.claude"
@@ -59,16 +61,10 @@ d.setdefault("projects", {})[sys.argv[1]] = {
 json.dump(d, open(path, "w"))
 PYTRUST
 
-# ---- 4. preflight: platform reachability + GLM smoke -----------------------
-log "platform = $BENCHMARK_BASE_URL"
+# ---- 4. preflight: scope summary + model smoke -----------------------------
+log "scope    = $SCOPE_FILE ($(grep -cvE '^[[:space:]]*(#|$)' "$SCOPE_FILE") target(s))"
 log "gateway  = $ANTHROPIC_BASE_URL"
 log "model    = $MODEL (commander architecture, watchdog budget ${TOTAL_MIN}min)"
-case "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-        -H "BENCHMARK_TOKEN: $BENCHMARK_TOKEN" \
-        "$BENCHMARK_BASE_URL/openapi/v1/challenges" || true)" in
-  2*) log "platform reachable" ;;
-  *)  die "cannot reach $BENCHMARK_BASE_URL/openapi/v1/challenges (check BENCHMARK_TOKEN / gateway)" ;;
-esac
 
 log "model CLI smoke test…"
 if ! printf 'reply with the single word: ok' \
@@ -122,12 +118,12 @@ done
 printf '%s' "$pane" | grep -q '❯' || log "WARNING: commander input box never appeared (watchdog will retry)"
 
 # ---- 7. bootstrap prompt ---------------------------------------------------
-bootstrap="You are the autonomous field commander of a pentest campaign (TSecBench). Read /opt/sapper/docker/commander/SKILL.md and follow it exactly. First read $ROOT/commander-state.md if it exists — it is your handover from a previous incarnation; if it does not exist, start commanding from scratch. Then run the SKILL.md loop immediately (worker.sh board -> think -> act -> sleep 60-120 -> repeat) until the deadline. Work fully autonomously, never ask questions. Begin now."
+bootstrap="You are the lead operator of an AUTHORIZED penetration-test engagement. Read /opt/sapper/docker/commander/SKILL.md and follow it exactly. Your authorization and time window are in $ROOT/roe.md; the ONLY in-scope targets are the codes listed in $SCOPE_FILE — never act on anything not listed there. First read $ROOT/commander-state.md if it exists (your handover from a previous incarnation); if it does not exist, start from scratch. Then run the SKILL.md loop immediately (worker.sh board -> think -> act -> sleep 60-120 -> repeat) until the authorized scope is covered or the deadline. Work fully autonomously, never ask questions. Begin now."
 if printf '%s' "$pane" | grep -q '❯'; then
   send_literal commander "$bootstrap"
   sleep 3
   pane=$(pane_text commander)
-  if ! printf '%s' "$pane" | grep -q 'field commander\|esc to interrupt'; then
+  if ! printf '%s' "$pane" | grep -q 'lead operator\|esc to interrupt'; then
     log "bootstrap not confirmed in pane — retrying once"
     send_literal commander "$bootstrap"
     sleep 3
