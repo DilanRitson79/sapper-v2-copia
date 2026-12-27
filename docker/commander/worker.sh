@@ -56,7 +56,23 @@ die() { local rc=$1; shift; printf '[worker] ERROR: %s\n' "$*" >&2; exit "$rc"; 
 
 is_code() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]*$ ]]; }
 window_exists() { tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx -- "$1"; }
+SCOPE_FILE="${SAPPER_SCOPE:-$ROOT/scope.txt}"
 
+scope_addrs() {  # scope_addrs <code> -> prints the in-scope address(es) for <code>
+                 # returns non-zero (exit 1) if <code> is NOT listed in scope
+  local code=$1
+  [[ -f "$SCOPE_FILE" ]] || return 1
+  awk -v c="$code" '
+    /^[[:space:]]*#/ { next }      # skip comment lines
+    /^[[:space:]]*$/ { next }      # skip blank lines
+    $1 == c {                      # first field is the code
+      out=""
+      for (i=2; i<=NF; i++) { gsub(",", " ", $i); out = (out=="" ? $i : out " " $i) }
+      print out; found=1; exit
+    }
+    END { if (!found) exit 1 }
+  ' "$SCOPE_FILE"
+}
 # ---- arena helper (verbatim from tmux-drive.sh; module path env-overridable
 #      for host-side testing — in-image default is identical) ------------------
 arena() {
