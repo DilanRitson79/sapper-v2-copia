@@ -21,9 +21,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     SAPPER_ROOT=/work/runs
 
 # --- offensive tooling (kali repo, curated to stay < 3GB) -------------------
-# Pin a reliable mirror: the default http.kali.org redirect can land on
-# mirrors that fail to resolve in build sandboxes.
-RUN echo 'deb http://mirrors.tuna.tsinghua.edu.cn/kali kali-rolling main contrib non-free non-free-firmware' \
+# Use the official Kali mirror CDN (kali.download, Cloudflare-backed): reliable
+# and geographically distributed, so it works well from any region.
+RUN echo 'deb http://kali.download/kali kali-rolling main contrib non-free non-free-firmware' \
         > /etc/apt/sources.list \
     && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
 RUN apt-get update && apt-get install -y --no-install-recommends \
